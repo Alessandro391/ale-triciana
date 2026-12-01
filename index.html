@@ -2584,8 +2584,8 @@ ${pecorino}${chili}${pepe}
      ========================================================= */
   (function () {
     const THREE_URL = "https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js";
-    const MOTION_ESM = "https://cdn.jsdelivr.net/npm/motion@latest/+esm";
-    const MOTION_UMD = "https://cdn.jsdelivr.net/npm/motion@latest/dist/motion.js";
+    const MOTION_ESM = "https://cdn.jsdelivr.net/npm/motion@14.14.0/+esm";
+    const MOTION_UMD = "https://cdn.jsdelivr.net/npm/motion@14.14.0/dist/motion.js";
 
     const tour = document.getElementById("tour");
     if (!tour) return;
@@ -3466,15 +3466,15 @@ ${pecorino}${chili}${pepe}
     }
     const formattaSec = s => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
 
+    // Il tempo del tour lo conta il tour stesso a ogni fotogramma.
+    // Prima lo animava la libreria Motion: Motion ricorda internamente l'ultimo valore (la fine del video)
+    // e alla seconda visione ripartiva "dalla fine verso la fine", quindi il tour restava fermo.
+    let ultimoFotogramma = 0;
     function avviaTimelineMotion(daSecondo) {
       if (ctrlTimeline && ctrlTimeline.stop) ctrlTimeline.stop();
+      ctrlTimeline = null;
       stato.t = Math.max(0, Math.min(DURATA, daSecondo));
-      const restanti = DURATA - stato.t;
-      if (restanti <= 0.01 || inPausa || !MLib) return;
-      ctrlTimeline = MLib.animate(stato, { t: DURATA }, {
-        duration: restanti,
-        ease: "linear"
-      });
+      ultimoFotogramma = 0; // il prossimo fotogramma riparte senza salti
     }
 
     function avviaCicli3DMotion() {
@@ -3525,7 +3525,7 @@ ${pecorino}${chili}${pepe}
       numeriVisibili = visibili;
       numeri.forEach((sp, i) => {
         if (MLib && !ridotto) {
-          MLib.animate(sp.material, { opacity: visibili ? 1 : 0 }, {
+          MLib.animate(sp.material, { opacity: [sp.material.opacity, visibili ? 1 : 0] }, {
             duration: 0.4,
             delay: visibili ? i * 0.018 : 0,
             ease: "easeOut"
@@ -3539,6 +3539,10 @@ ${pecorino}${chili}${pepe}
     function disegna(ora) {
       if (!aperto) return;
       raf = requestAnimationFrame(disegna);
+      // avanzamento del tempo reale; al massimo 0,25 s per fotogramma, così se la scheda era in secondo piano non salta avanti
+      const dt = ultimoFotogramma ? Math.min(0.25, (ora - ultimoFotogramma) / 1000) : 0;
+      ultimoFotogramma = ora;
+      if (!inPausa) stato.t = Math.min(DURATA, stato.t + dt);
 
       const t = Math.min(DURATA, stato.t);
       const u = Math.min(1, Math.max(0, t / DURATA));
