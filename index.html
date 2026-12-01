@@ -802,8 +802,12 @@
     background: rgba(255,247,236,.16); color: #FFF7EC; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
   .tour-barra button:hover { background: rgba(255,247,236,.28); }
   .tour-barra #tour-chiudi { margin-left: auto; background: #FFF7EC; color: #2A2421; }
-  .tour-linea { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; background: rgba(255,247,236,.15); }
-  .tour-linea span { display: block; height: 100%; width: 0; background: var(--tuorlo); }
+  .tour-linea { position: absolute; left: 0; right: 0; bottom: 0; height: 8px; background: rgba(255,247,236,.18); cursor: pointer; transition: height .18s; }
+  .tour-linea:hover { height: 12px; }
+  .tour-linea span { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--tuorlo), #FFD97D); pointer-events: none; }
+  .tour-tempo { font: 600 .9rem/1 var(--font-body); font-variant-numeric: tabular-nums; padding: .6rem .9rem; border-radius: 999px; background: rgba(27,19,14,.55); color: rgba(255,247,236,.9); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+  .tour-vignetta { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(circle at 50% 50%, transparent 58%, rgba(18,11,8,.52) 100%); }
+  @media (max-width: 600px) { .tour-tempo { display: none; } }
   .tour-didascalia { position: absolute; left: 50%; bottom: calc(1.6rem + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); max-width: calc(100% - 2rem);
     padding: .8rem 1.3rem; border-radius: 16px; background: rgba(27,19,14,.72); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
     font: 400 clamp(1.3rem, 4.5vw, 2rem)/1.15 var(--font-display); text-align: center; transition: opacity .3s; }
@@ -2574,22 +2578,41 @@ ${pecorino}${chili}${pepe}
     if (sel && sel.options.length <= 1) sel.closest(".field").classList.add("nascosto");
   })();
   /* =========================================================
-     TOUR VIRTUALE DELLA SALA
-     Un modellino 3D semplice (si vede che è 3D, apposta) con una passeggiata automatica di circa 45 secondi.
-     La disposizione dei tavoli è la stessa della pianta del gestionale. three.js si scarica solo
-     quando qualcuno apre il tour, così il sito resta veloce. Non tocca prenotazioni né ordini.
+     TOUR VIDEO 3D DELLA SALA (Three.js PBR Poligonale + Motion)
+     100% procedurale a poligoni, nessuna persona in scena,
+     palette originale Ale Triciana e timeline animata con Motion.
      ========================================================= */
   (function () {
     const THREE_URL = "https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js";
+    const MOTION_ESM = "https://cdn.jsdelivr.net/npm/motion@latest/+esm";
+    const MOTION_UMD = "https://cdn.jsdelivr.net/npm/motion@latest/dist/motion.js";
+
     const tour = document.getElementById("tour");
     if (!tour) return;
     const tela = document.getElementById("tour-tela"), didascalia = document.getElementById("tour-didascalia");
     const pPlay = document.getElementById("tour-play"), pRic = document.getElementById("tour-ricomincia"), barra = document.getElementById("tour-avanzamento");
-    const fine = document.getElementById("tour-fine"), carica = document.getElementById("tour-carica");
+    const linea = barra.parentElement, fine = document.getElementById("tour-fine"), carica = document.getElementById("tour-carica");
+    const barraTop = tour.querySelector(".tour-barra");
     const ridotto = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let T = null, renderer, scene, camera, orologio = 0, ultimo = 0, inPausa = false, raf = 0, cameriere = null, numeri = [], aperto = false, soffitto = [];
 
-    // ---- La sala in centimetri, come nel gestionale: x verso destra, y dall'ingresso verso il fondo ----
+    const vignetta = document.createElement("div");
+    vignetta.className = "tour-vignetta";
+    tela.after(vignetta);
+    const tempoEl = document.createElement("span");
+    tempoEl.className = "tour-tempo";
+    tempoEl.textContent = "0:00 / 0:46";
+    barraTop.insertBefore(tempoEl, document.getElementById("tour-chiudi"));
+
+    let T = null, MLib = null;
+    let renderer, scene, camera, curvaPos, curvaLook;
+    let raf = 0, aperto = false, inPausa = false, numeriVisibili = false, ultimaFrase = "";
+    let ctrlTimeline = null, animLoop = [];
+    const stato = { t: 0 }, fuoco = { luce: 2.6, brace: 1 };
+    const soffitto = [], numeri = [], luciFuoco = [];
+    let gruppoBandierine = null, gruppoSospensioni = null, braceMesh = null;
+
+    const SCALA = 0.01, H = 3.2, DURATA = 46;
+
     function tavoli() {
       const t = []; let id = 1;
       const add = (x, y, w, h, forma, posti) => t.push({ id: id++, x, y, w, h, forma, posti });
@@ -2606,268 +2629,1093 @@ ${pecorino}${chili}${pepe}
       [[880, 220, 90, 8], [1175, 70, 70, 2], [1320, 220, 90, 8], [1615, 70, 70, 2], [1760, 120, 70, 4]].forEach(a => add(a[0], 780, a[1], a[2], "rett", a[3]));
       return t;
     }
-    const M = 0.01, H = 3.2;
-    const W = (x, y, h) => new T.Vector3(x * M - 10, (h || 0) * M, 5.5 - y * M);   // dal centimetro della pianta al mondo 3D
 
-    // ---- Materiali e piccole texture disegnate al volo (niente immagini da scaricare) ----
-    const mat = {}, colore = c => mat[c] || (mat[c] = new T.MeshLambertMaterial({ color: c }));
-    function texturaCanvas(w, h, disegna, rx, ry) {
-      const c = document.createElement("canvas"); c.width = w; c.height = h; disegna(c.getContext("2d"), w, h);
-      const tx = new T.CanvasTexture(c); tx.wrapS = tx.wrapT = T.RepeatWrapping; tx.repeat.set(rx || 1, ry || 1); return tx;
-    }
-    const piastrelleMuro = (lung) => new T.MeshLambertMaterial({ map: texturaCanvas(128, 128, (g, w, h) => {
-      g.fillStyle = "#D9C4A0"; g.fillRect(0, 0, w, h);
-      g.save(); g.translate(w / 2, h / 2); g.rotate(Math.PI / 4); g.fillStyle = "#B79466"; g.fillRect(-26, -26, 52, 52); g.restore();
-      g.strokeStyle = "rgba(90,60,30,.35)"; g.lineWidth = 2; g.strokeRect(0, 0, w, h);
-    }, Math.max(1, lung / 0.45), 3) });
-    let pavimento, legno, legnoScuro, intonaco; // creati in costruisci(), quando three.js è caricato
+    const W = (x, y, h) => new T.Vector3(x * SCALA - 10, (h || 0) * SCALA, 5.5 - y * SCALA);
 
-    function box(w, h, d, m, x, y, z, ry) {
-      const o = new T.Mesh(new T.BoxGeometry(w, h, d), m); o.position.set(x, y, z); if (ry) o.rotation.y = ry; scene.add(o); return o;
+    function semiRng(seed) {
+      return function () {
+        seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+        let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+        t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+        return ((t ^ t >>> 14) >>> 0) / 4294967296;
+      };
     }
-    // Muro dritto tra due punti della pianta, con la parte bassa a piastrelle (come nel locale di riferimento)
-    function muro(x1, y1, x2, y2, spessore) {
-      const a = W(x1, y1), b = W(x2, y2), lung = a.distanceTo(b), mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2, ang = Math.atan2(b.z - a.z, b.x - a.x);
-      const s = spessore || 0.16;
-      box(lung, 1.35, s, piastrelleMuro(lung), mx, 0.675, mz, -ang);
-      box(lung, H - 1.35, s, intonaco, mx, 1.35 + (H - 1.35) / 2, mz, -ang);
+
+    function unisciGeometrie(geos) {
+      const lista = geos.map(g => g.index ? g.toNonIndexed() : g);
+      let tot = 0;
+      lista.forEach(g => { tot += g.attributes.position.count; });
+      const pos = new Float32Array(tot * 3), nor = new Float32Array(tot * 3), uv = new Float32Array(tot * 2);
+      let o3 = 0, o2 = 0;
+      lista.forEach((gi, idx) => {
+        pos.set(gi.attributes.position.array, o3);
+        nor.set(gi.attributes.normal.array, o3);
+        if (gi.attributes.uv) uv.set(gi.attributes.uv.array, o2);
+        o3 += gi.attributes.position.count * 3;
+        o2 += gi.attributes.position.count * 2;
+        gi.dispose();
+        if (geos[idx] !== gi) geos[idx].dispose();
+      });
+      const out = new T.BufferGeometry();
+      out.setAttribute("position", new T.BufferAttribute(pos, 3));
+      out.setAttribute("normal", new T.BufferAttribute(nor, 3));
+      out.setAttribute("uv", new T.BufferAttribute(uv, 2));
+      return out;
     }
-    // Etichetta che resta sempre rivolta verso chi guarda
-    function etichetta(testo, pos, scala, sfondo) {
-      const c = document.createElement("canvas"), g = c.getContext("2d"); c.width = 512; c.height = 128;
-      g.font = "600 56px 'Work Sans', system-ui, sans-serif"; const lw = g.measureText(testo).width + 70;
-      g.fillStyle = sfondo || "rgba(42,36,33,.86)"; const x0 = (512 - lw) / 2;
-      g.beginPath(); g.moveTo(x0 + 40, 18); g.arcTo(x0 + lw, 18, x0 + lw, 110, 40); g.arcTo(x0 + lw, 110, x0, 110, 40); g.arcTo(x0, 110, x0, 18, 40); g.arcTo(x0, 18, x0 + lw, 18, 40); g.fill();
-      g.fillStyle = "#FFF7EC"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(testo, 256, 66);
-      const sp = new T.Sprite(new T.SpriteMaterial({ map: new T.CanvasTexture(c), transparent: true }));
-      sp.position.copy(pos); const k = scala || 1; sp.scale.set(2 * k, 0.5 * k, 1); sp.renderOrder = 10; scene.add(sp); return sp;
+
+    function texCanvas(w, h, disegna, rx, ry, isColore) {
+      const c = document.createElement("canvas"); c.width = w; c.height = h;
+      disegna(c.getContext("2d"), w, h);
+      const tx = new T.CanvasTexture(c);
+      tx.wrapS = tx.wrapT = T.RepeatWrapping;
+      tx.repeat.set(rx || 1, ry || 1);
+      tx.anisotropy = 4;
+      if (isColore && "encoding" in tx) tx.encoding = T.sRGBEncoding;
+      return tx;
+    }
+
+    function creaAmbiente() {
+      try {
+        const pmrem = new T.PMREMGenerator(renderer);
+        pmrem.compileEquirectangularShader();
+        const envScene = new T.Scene();
+        envScene.background = new T.Color("#3B281B");
+        const volta = new T.Mesh(new T.SphereGeometry(20, 16, 12), new T.MeshBasicMaterial({ color: "#5C3D28", side: T.BackSide }));
+        envScene.add(volta);
+        const addGlow = (col, x, y, z, r) => {
+          const m = new T.Mesh(new T.SphereGeometry(r, 12, 8), new T.MeshBasicMaterial({ color: col }));
+          m.position.set(x, y, z); envScene.add(m);
+        };
+        addGlow("#FFE4BC", -6, 8, 6, 3.2);
+        addGlow("#FFB86B", 6, 7, -4, 2.8);
+        addGlow("#FF9A3D", 8, 2, -8, 2.2);
+        addGlow("#9FB2B8", 12, 3, 2, 2.0);
+        const rt = pmrem.fromScene(envScene, 0.04);
+        scene.environment = rt.texture;
+        pmrem.dispose();
+      } catch (e) {}
     }
 
     function costruisci() {
-      pavimento = new T.MeshLambertMaterial({ map: texturaCanvas(128, 128, (g, w, h) => {
-        g.fillStyle = "#DDD0BA"; g.fillRect(0, 0, w, h); g.strokeStyle = "#BFAF95"; g.lineWidth = 3; g.strokeRect(0, 0, w, h);
-      }, 50, 28) });
-      legno = colore("#6E4A2C"); legnoScuro = colore("#4E3320"); intonaco = colore("#DCC6A4");
       scene = new T.Scene();
-      scene.background = new T.Color("#2A1E16");
-      scene.fog = new T.Fog("#2A1E16", 14, 30);
-      scene.add(new T.HemisphereLight("#FFE2B8", "#4A3220", 0.72));
-      scene.add(new T.AmbientLight("#FFE9CF", 0.12));
-      const sole = new T.DirectionalLight("#FFE6C2", 0.35); sole.position.set(-4, 10, 6); scene.add(sole);
-      [[300, 400], [1100, 300], [1600, 700], [600, 900]].forEach(p => { const l = new T.PointLight("#FFB86B", 0.45, 8); l.position.copy(W(p[0], p[1], 280)); scene.add(l); });
+      scene.background = new T.Color("#1E1510");
+      scene.fog = new T.Fog("#241912", 13, 30);
+      creaAmbiente();
 
-      // pavimento, soffitto e travi di legno
-      const pav = new T.Mesh(new T.PlaneGeometry(20, 11), pavimento); pav.rotation.x = -Math.PI / 2; scene.add(pav);
-      const sof = new T.Mesh(new T.PlaneGeometry(20, 11), colore("#7A5638")); sof.rotation.x = Math.PI / 2; sof.position.y = H; scene.add(sof); soffitto.push(sof);
-      for (let x = 60; x < 2000; x += 150) soffitto.push(box(0.22, 0.26, 11, legnoScuro, x * M - 10, H - 0.13, 0));
-      soffitto.push(box(20, 0.3, 0.3, legnoScuro, 0, H - 0.15, 0));
+      const hemi = new T.HemisphereLight("#FFE4BE", "#4A3220", 0.65);
+      scene.add(hemi);
+      scene.add(new T.AmbientLight("#FFE9CF", 0.18));
 
-      // muri: perimetro, ingresso (300-450), muro tra le sale con l'arco (470-600)
-      muro(0, 0, 300, 0); muro(450, 0, 2000, 0); muro(0, 1100, 2000, 1100); muro(0, 0, 0, 1100); muro(2000, 0, 2000, 1100);
-      muro(760, 0, 760, 470, 0.22); muro(760, 600, 760, 1100, 0.22);
-      const arco = W(760, 535); box(0.24, H - 2.35, 1.3, intonaco, arco.x, 2.35 + (H - 2.35) / 2, arco.z);
-      // tende rosse dell'arco, aperte ai lati
-      for (let i = 0; i < 5; i++) {
-        [-1, 1].forEach(lato => box(0.06 + (i % 2) * 0.04, 2.3, 0.1, colore("#8E1A16"), arco.x + 0.08, 1.17, arco.z + lato * (0.62 - i * 0.06)));
+      const dir = new T.DirectionalLight("#FFE6C2", 0.55);
+      dir.position.set(-4.5, 9.5, 5.5);
+      dir.castShadow = true;
+      dir.shadow.mapSize.set(2048, 2048);
+      dir.shadow.camera.near = 0.5; dir.shadow.camera.far = 26;
+      dir.shadow.camera.left = -11.5; dir.shadow.camera.right = 11.5;
+      dir.shadow.camera.top = 7.5; dir.shadow.camera.bottom = -7.5;
+      dir.shadow.bias = -0.0005;
+      scene.add(dir);
+
+      [
+        [360, 480, 275, "#FFB86B", 0.85, 9.5],
+        [1080, 270, 275, "#FFB86B", 0.85, 10.5],
+        [1640, 290, 275, "#FFB86B", 0.8, 10.5],
+        [1150, 720, 275, "#FFB86B", 0.8, 10.5],
+        [1700, 680, 275, "#FFB86B", 0.78, 10.5],
+        [375, -90, 250, "#FFE2B8", 0.55, 6.5]
+      ].forEach(p => {
+        const l = new T.PointLight(p[3], p[4], p[5], 1.6);
+        l.position.copy(W(p[0], p[1], p[2]));
+        scene.add(l);
+      });
+
+      const R = semiRng(42);
+
+      const mapPavCol = texCanvas(512, 512, (g, w, h) => {
+        g.fillStyle = "#BFAF95"; g.fillRect(0, 0, w, h);
+        const n = 4, s = w / n;
+        for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+          const v = (R() - 0.5) * 10;
+          g.fillStyle = `rgb(${221 + v | 0},${208 + v | 0},${186 + v | 0})`;
+          g.fillRect(c * s + 3, r * s + 3, s - 6, s - 6);
+          g.fillStyle = "rgba(255,250,240,.14)";
+          g.fillRect(c * s + 5, r * s + 5, s - 10, 4);
+        }
+      }, 28, 15.4, true);
+      const mapPavBump = texCanvas(512, 512, (g, w, h) => {
+        g.fillStyle = "#333"; g.fillRect(0, 0, w, h);
+        const n = 4, s = w / n;
+        for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+          g.fillStyle = "#DDD"; g.fillRect(c * s + 3, r * s + 3, s - 6, s - 6);
+        }
+      }, 28, 15.4, false);
+      const matPav = new T.MeshStandardMaterial({ map: mapPavCol, bumpMap: mapPavBump, bumpScale: 0.006, roughness: 0.52, metalness: 0.04 });
+
+      const matIntonaco = new T.MeshStandardMaterial({
+        map: texCanvas(256, 256, (g, w, h) => {
+          g.fillStyle = "#DCC6A4"; g.fillRect(0, 0, w, h);
+          for (let i = 0; i < 900; i++) {
+            g.fillStyle = R() > 0.5 ? "rgba(255,248,235,.08)" : "rgba(130,95,60,.06)";
+            g.fillRect(R() * w, R() * h, 4 + R() * 10, 3 + R() * 8);
+          }
+        }, 3, 2, true),
+        roughness: 0.86, metalness: 0.01
+      });
+
+      const creaLegno = (baseHex, scuroHex, rx, ry, ruv) => new T.MeshStandardMaterial({
+        map: texCanvas(256, 256, (g, w, h) => {
+          g.fillStyle = baseHex; g.fillRect(0, 0, w, h);
+          g.fillStyle = scuroHex;
+          for (let i = 0; i < 90; i++) {
+            g.globalAlpha = 0.05 + R() * 0.1;
+            g.fillRect(0, R() * h, w, 1 + R() * 3);
+          }
+          g.globalAlpha = 0.22;
+          for (let y = 0; y < h; y += 64) g.fillRect(0, y, w, 2);
+        }, rx || 2, ry || 2, true),
+        roughness: ruv || 0.48, metalness: 0.04
+      });
+      const legno = creaLegno("#6E4A2C", "#432915", 2, 1, 0.44);
+      const legnoScuro = creaLegno("#4E3320", "#2B1A0F", 2, 1, 0.5);
+      const legnoSoffitto = creaLegno("#7A5638", "#4E3320", 8, 4, 0.62);
+
+      const creaMattoni = (colMatt, colFuga, rx, ry) => {
+        const dis = (g, w, h, bump) => {
+          g.fillStyle = bump ? "#303030" : colFuga; g.fillRect(0, 0, w, h);
+          const righe = 8, col = 4, rh = h / righe, cw = w / col;
+          for (let r = 0; r < righe; r++) {
+            const off = (r % 2) * (cw / 2);
+            for (let c = -1; c <= col; c++) {
+              if (bump) g.fillStyle = "#D8D8D8";
+              else {
+                g.fillStyle = colMatt;
+                g.globalAlpha = 0.88 + R() * 0.12;
+              }
+              g.fillRect(c * cw + off + 2, r * rh + 2, cw - 4, rh - 4);
+              g.globalAlpha = 1;
+            }
+          }
+        };
+        return new T.MeshStandardMaterial({
+          map: texCanvas(256, 256, (g, w, h) => dis(g, w, h, false), rx, ry, true),
+          bumpMap: texCanvas(256, 256, (g, w, h) => dis(g, w, h, true), rx, ry, false),
+          bumpScale: 0.014, roughness: 0.78, metalness: 0.02
+        });
+      };
+      const matMattoniCassa = creaMattoni("#9A4E38", "#C8B69E", 3, 2);
+      const matMattoniForno = creaMattoni("#8C4A34", "#C4B199", 5, 2);
+      const matCupola = creaMattoni("#A8452B", "#D1B99F", 6, 4);
+
+      const matMarmo = new T.MeshStandardMaterial({
+        map: texCanvas(256, 256, (g, w, h) => {
+          g.fillStyle = "#D8CDBB"; g.fillRect(0, 0, w, h);
+          g.strokeStyle = "rgba(150,135,115,.26)"; g.lineWidth = 2;
+          for (let i = 0; i < 14; i++) {
+            g.beginPath(); let y = R() * h; g.moveTo(0, y);
+            for (let x = 0; x <= w; x += 32) { y += (R() - 0.5) * 18; g.lineTo(x, y); }
+            g.stroke();
+          }
+        }, 3, 1, true),
+        roughness: 0.24, metalness: 0.05
+      });
+
+      const piastrelleMuro = lung => {
+        const repX = Math.max(1, lung / 0.42);
+        return new T.MeshStandardMaterial({
+          map: texCanvas(128, 128, (g, w, h) => {
+            g.fillStyle = "#D9C4A0"; g.fillRect(0, 0, w, h);
+            g.save(); g.translate(w / 2, h / 2); g.rotate(Math.PI / 4);
+            g.fillStyle = "#B79466"; g.fillRect(-27, -27, 54, 54);
+            g.strokeStyle = "rgba(95,62,32,.35)"; g.lineWidth = 2; g.strokeRect(-31, -31, 62, 62);
+            g.restore();
+            g.strokeStyle = "rgba(110,80,48,.32)"; g.lineWidth = 2.5; g.strokeRect(1, 1, w - 2, h - 2);
+          }, repX, 3, true),
+          roughness: 0.3, metalness: 0.05
+        });
+      };
+
+      const cacheMat = {};
+      const std = (c, r = 0.6, m = 0.05, extra) => {
+        const k = c + "_" + r + "_" + m + (extra ? JSON.stringify(extra) : "");
+        return cacheMat[k] || (cacheMat[k] = new T.MeshStandardMaterial(Object.assign({ color: c, roughness: r, metalness: m }, extra || {})));
+      };
+
+      const texAO = texCanvas(128, 128, (g, w, h) => {
+        const gr = g.createRadialGradient(w / 2, h / 2, 6, w / 2, h / 2, w / 2);
+        gr.addColorStop(0, "rgba(25,15,8,.46)");
+        gr.addColorStop(0.65, "rgba(25,15,8,.18)");
+        gr.addColorStop(1, "rgba(25,15,8,0)");
+        g.fillStyle = gr; g.fillRect(0, 0, w, h);
+      }, 1, 1, false);
+      const matAO = new T.MeshBasicMaterial({ map: texAO, transparent: true, depthWrite: false });
+      function ombraSuolo(x, z, w, d) {
+        const m = new T.Mesh(new T.PlaneGeometry(w, d), matAO);
+        m.rotation.x = -Math.PI / 2; m.position.set(x, 0.004, z); scene.add(m);
       }
-      // porta d'ingresso: telaio e zerbino
-      const ing = W(375, 0); box(1.6, 0.12, 0.2, legno, ing.x, 2.3, ing.z); box(0.1, 2.3, 0.2, legno, ing.x - 0.78, 1.15, ing.z); box(0.1, 2.3, 0.2, legno, ing.x + 0.78, 1.15, ing.z);
-      box(1.3, 0.02, 0.7, colore("#5A2E22"), ing.x, 0.01, ing.z - 0.5);
-      etichetta("Ingresso", W(375, -20, 260), 0.9);
 
-      // finestre sul lato destro e sul fronte della sala grande
-      for (let y = 120; y < 900; y += 190) { const p = W(2000, y); box(0.06, 0.8, 1.5, colore("#9FB2B8"), p.x - 0.1, 1.85, p.z); box(0.08, 0.9, 1.6, legnoScuro, p.x - 0.07, 1.85, p.z); }
-      for (let x = 950; x < 1950; x += 260) { const p = W(x, 0); box(1.6, 0.8, 0.06, colore("#9FB2B8"), p.x, 1.85, p.z - 0.1); }
+      function box(w, h, d, m, x, y, z, ry, ombra = true) {
+        const o = new T.Mesh(new T.BoxGeometry(w, h, d), m);
+        o.position.set(x, y, z); if (ry) o.rotation.y = ry;
+        if (ombra) { o.castShadow = true; o.receiveShadow = true; }
+        scene.add(o); return o;
+      }
 
-      // cassa e bancone vicino all'ingresso, con mattoncini e bottiglie sugli scaffali
+      const pav = new T.Mesh(new T.PlaneGeometry(20.4, 11.4), matPav);
+      pav.rotation.x = -Math.PI / 2; pav.receiveShadow = true; scene.add(pav);
+
+      const matSamp = new T.MeshStandardMaterial({
+        map: texCanvas(256, 256, (g, w, h) => {
+          g.fillStyle = "#5B5047"; g.fillRect(0, 0, w, h);
+          for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+            const v = 105 + ((R() * 26) | 0);
+            g.fillStyle = `rgb(${v + 10},${v + 2},${v - 6})`;
+            g.fillRect(c * 32 + (r % 2) * 12 + 2, r * 32 + 2, 28, 28);
+          }
+        }, 16, 6, true), roughness: 0.85
+      });
+      const est = new T.Mesh(new T.PlaneGeometry(22, 5.5), matSamp);
+      est.rotation.x = -Math.PI / 2; est.position.set(0, -0.005, 8.25); est.receiveShadow = true; scene.add(est);
+
+      const sof = new T.Mesh(new T.PlaneGeometry(20.2, 11.2), legnoSoffitto);
+      sof.rotation.x = Math.PI / 2; sof.position.y = H; scene.add(sof); soffitto.push(sof);
+      for (let x = 60; x < 2000; x += 150) {
+        soffitto.push(box(0.18, 0.24, 11, legnoScuro, x * SCALA - 10, H - 0.12, 0, 0, false));
+      }
+      soffitto.push(box(20, 0.28, 0.26, legnoScuro, 0, H - 0.14, 0, 0, false));
+
+      function muro(x1, y1, x2, y2, spessore) {
+        const a = W(x1, y1), b = W(x2, y2), lung = a.distanceTo(b);
+        const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2, ang = -Math.atan2(b.z - a.z, b.x - a.x);
+        const s = spessore || 0.2;
+        box(lung, 0.09, s + 0.025, legnoScuro, mx, 0.045, mz, ang);
+        box(lung, 1.23, s, piastrelleMuro(lung), mx, 0.705, mz, ang);
+        box(lung, 0.055, s + 0.035, legno, mx, 1.348, mz, ang);
+        box(lung, H - 1.44, s, matIntonaco, mx, 1.375 + (H - 1.44) / 2, mz, ang);
+        soffitto.push(box(lung, 0.08, s + 0.03, legnoScuro, mx, H - 0.04, mz, ang, false));
+      }
+
+      muro(0, 0, 300, 0, 0.24);
+      muro(450, 0, 865, 0, 0.24);
+      const xFinFronte = [950, 1210, 1470, 1730];
+      let curX = 865;
+      xFinFronte.forEach(xf => { muro(curX, 0, xf - 78, 0, 0.24); curX = xf + 78; });
+      muro(curX, 0, 2000, 0, 0.24);
+
+      const yFinDestra = [130, 320, 510, 700, 885];
+      let curY = 0;
+      yFinDestra.forEach(yf => { muro(2000, curY, 2000, yf - 72, 0.24); curY = yf + 72; });
+      muro(2000, curY, 2000, 1100, 0.24);
+
+      muro(0, 1100, 2000, 1100, 0.24);
+      muro(0, 0, 0, 1100, 0.24);
+      muro(760, 0, 760, 470, 0.24);
+      muro(760, 600, 760, 1100, 0.24);
+
+      const matVetroFin = std("#9FB2B8", 0.12, 0.35, { emissive: "#2B3D46", emissiveIntensity: 0.35 });
+      function finestra(cx, cy, suAsseX, larg) {
+        const p = W(cx, cy), ry = suAsseX ? 0 : Math.PI / 2;
+        box(larg, 0.09, 0.265, legnoScuro, p.x, 0.045, p.z, ry);
+        box(larg, 0.92, 0.24, piastrelleMuro(larg), p.x, 0.55, p.z, ry);
+        box(larg + 0.08, 0.05, 0.31, matMarmo, p.x, 1.035, p.z, ry);
+        box(larg, H - 2.32, 0.24, matIntonaco, p.x, 2.28 + (H - 2.32) / 2, p.z, ry);
+        soffitto.push(box(larg, 0.08, 0.27, legnoScuro, p.x, H - 0.04, p.z, ry, false));
+        const g = new T.Group(); g.position.set(p.x, 1.66, p.z); g.rotation.y = ry;
+        const addF = (w, h, d, m, x, y, z) => { const o = new T.Mesh(new T.BoxGeometry(w, h, d), m); o.position.set(x, y, z); g.add(o); };
+        addF(larg, 0.07, 0.14, legnoScuro, 0, 0.585, 0);
+        addF(larg, 0.07, 0.14, legnoScuro, 0, -0.585, 0);
+        addF(0.07, 1.24, 0.14, legnoScuro, -larg / 2 + 0.035, 0, 0);
+        addF(0.07, 1.24, 0.14, legnoScuro, larg / 2 - 0.035, 0, 0);
+        addF(0.05, 1.14, 0.1, legnoScuro, 0, 0, 0);
+        addF(larg - 0.1, 0.035, 0.08, legno, 0, 0.05, 0);
+        addF(larg - 0.12, 1.12, 0.02, matVetroFin, 0, 0, -0.01);
+        scene.add(g);
+      }
+      xFinFronte.forEach(xf => finestra(xf, 0, true, 1.56));
+      yFinDestra.forEach(yf => finestra(2000, yf, false, 1.44));
+
+      const arco = W(760, 535);
+      const sagomaArco = new T.Shape();
+      sagomaArco.moveTo(-0.65, 3.2);
+      sagomaArco.lineTo(0.65, 3.2);
+      sagomaArco.lineTo(0.65, 1.7);
+      sagomaArco.absarc(0, 1.7, 0.65, 0, Math.PI, false);
+      sagomaArco.closePath();
+      const geoArco = new T.ExtrudeGeometry(sagomaArco, { depth: 0.24, bevelEnabled: false, curveSegments: 24 });
+      geoArco.translate(0, 0, -0.12);
+      geoArco.rotateY(Math.PI / 2);
+      const meshArco = new T.Mesh(geoArco, matIntonaco);
+      meshArco.position.set(arco.x, 0, arco.z);
+      meshArco.castShadow = true; meshArco.receiveShadow = true;
+      scene.add(meshArco);
+
+      [-0.63, 0.63].forEach(dz => box(0.28, 1.7, 0.07, legno, arco.x, 0.85, arco.z + dz));
+      for (let i = 0; i <= 10; i++) {
+        const th = (i / 10) * Math.PI;
+        const conci = new T.Mesh(new T.BoxGeometry(0.27, 0.11, 0.08), i === 5 ? std("#D9C4A0", 0.5) : matMattoniCassa);
+        conci.position.set(arco.x, 1.7 + Math.sin(th) * 0.66, arco.z - Math.cos(th) * 0.66);
+        conci.rotation.x = th - Math.PI / 2;
+        scene.add(conci);
+      }
+
+      const matTenda = std("#8E1A16", 0.82, 0.02, { side: T.DoubleSide });
+      const bastone = new T.Mesh(new T.CylinderGeometry(0.018, 0.018, 1.44, 12), std("#F2B53A", 0.3, 0.8));
+      bastone.rotation.x = Math.PI / 2; bastone.position.set(arco.x + 0.15, 2.38, arco.z); scene.add(bastone);
+
+      [-1, 1].forEach(lato => {
+        const segY = 22, segW = 14;
+        const gT = new T.PlaneGeometry(0.34, 2.34, segW, segY);
+        const pos = gT.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          const u = (pos.getX(i) / 0.34) + 0.5;
+          const yn = (pos.getY(i) + 1.17) / 2.34;
+          const stretta = 1 - 0.52 * Math.exp(-Math.pow((yn - 0.44) / 0.18, 2));
+          const spost = -lato * (1 - stretta) * 0.12;
+          const piega = Math.sin(u * Math.PI * 5) * 0.032 * (0.5 + 0.5 * stretta);
+          pos.setX(i, (u - 0.5) * 0.34 * stretta + spost);
+          pos.setZ(i, piega);
+        }
+        gT.computeVertexNormals();
+        gT.rotateY(Math.PI / 2);
+        const mT = new T.Mesh(gT, matTenda);
+        mT.position.set(arco.x + 0.15, 1.19, arco.z + lato * 0.5);
+        mT.castShadow = true; scene.add(mT);
+
+        const laccio = new T.Mesh(new T.TorusGeometry(0.065, 0.012, 8, 18), std("#F2B53A", 0.35, 0.65));
+        laccio.rotation.x = Math.PI / 2;
+        laccio.position.set(arco.x + 0.15, 1.04, arco.z + lato * 0.56);
+        scene.add(laccio);
+      });
+
+      const ing = W(375, 0);
+      box(1.66, H - 2.36, 0.24, matIntonaco, ing.x, 2.36 + (H - 2.36) / 2, ing.z);
+      box(1.68, 0.1, 0.28, legnoScuro, ing.x, 2.34, ing.z);
+      [-0.78, 0.78].forEach(dx => box(0.1, 2.34, 0.28, legnoScuro, ing.x + dx, 1.17, ing.z));
+      [-1, 1].forEach(lato => {
+        const anta = new T.Group();
+        anta.position.set(ing.x + lato * 0.73, 0, ing.z + 0.05);
+        anta.rotation.y = lato * 1.28;
+        const telaio = new T.Mesh(new T.BoxGeometry(0.7, 2.26, 0.05), legno);
+        telaio.position.set(-lato * 0.35, 1.13, 0); anta.add(telaio);
+        const vetroA = new T.Mesh(new T.BoxGeometry(0.54, 1.5, 0.06), matVetroFin);
+        vetroA.position.set(-lato * 0.35, 1.32, 0); anta.add(vetroA);
+        const man = new T.Mesh(new T.CylinderGeometry(0.014, 0.014, 0.45, 10), std("#F2B53A", 0.25, 0.85));
+        man.position.set(-lato * 0.6, 1.1, 0.045); anta.add(man);
+        scene.add(anta);
+
+        const vx = ing.x + lato * 1.22, vz = ing.z + 0.48;
+        const vaso = new T.Mesh(new T.LatheGeometry([
+          new T.Vector2(0, 0), new T.Vector2(0.16, 0), new T.Vector2(0.23, 0.38),
+          new T.Vector2(0.25, 0.42), new T.Vector2(0.21, 0.44), new T.Vector2(0.19, 0.38)
+        ], 16), std("#A8452B", 0.72, 0.02, { side: T.DoubleSide }));
+        vaso.position.set(vx, 0, vz); vaso.castShadow = true; scene.add(vaso);
+        const tronco = new T.Mesh(new T.CylinderGeometry(0.022, 0.032, 0.55, 8), legnoScuro);
+        tronco.position.set(vx, 0.58, vz); scene.add(tronco);
+        [[0, 0.92, 0, 0.26], [0.1, 0.84, 0.08, 0.19], [-0.1, 0.86, -0.06, 0.2]].forEach((f, fi) => {
+          const chioma = new T.Mesh(new T.DodecahedronGeometry(f[3], 1), std(fi % 2 ? "#2E5E3A" : "#557A46", 0.8));
+          chioma.position.set(vx + f[0], f[1], vz + f[2]); chioma.castShadow = true; scene.add(chioma);
+        });
+      });
+      box(1.36, 0.022, 0.76, legnoScuro, ing.x, 0.011, ing.z + 0.52);
+      box(1.28, 0.028, 0.68, std("#5A2E22", 0.95), ing.x, 0.014, ing.z + 0.52);
+      etichetta("Ale Triciana · Ingresso", W(375, -18, 266), 0.92, "rgba(179,38,30,.92)");
+
       const cassa = W(645, 58);
-      box(1.7, 1.05, 0.75, colore("#9A4E38"), cassa.x, 0.525, cassa.z);
-      box(1.82, 0.06, 0.85, legno, cassa.x, 1.08, cassa.z);
-      box(0.32, 0.22, 0.26, colore("#2B2B2B"), cassa.x - 0.45, 1.22, cassa.z);
+      ombraSuolo(cassa.x, cassa.z, 2.1, 1.2);
+      box(1.74, 0.09, 0.76, legnoScuro, cassa.x, 0.045, cassa.z);
+      box(1.72, 0.96, 0.74, matMattoniCassa, cassa.x, 0.57, cassa.z);
+      box(1.88, 0.065, 0.9, legno, cassa.x, 1.08, cassa.z);
+      box(0.3, 0.06, 0.26, std("#2B2B2B", 0.4, 0.5), cassa.x - 0.5, 1.14, cassa.z - 0.04);
+      const monitor = box(0.28, 0.22, 0.025, std("#2B2B2B", 0.3, 0.6), cassa.x - 0.5, 1.27, cassa.z - 0.02);
+      monitor.rotation.x = -0.35;
+      const espX = cassa.x + 0.38, espZ = cassa.z - 0.08;
+      box(0.48, 0.32, 0.34, std("#B3261E", 0.25, 0.35), espX, 1.27, espZ);
+      box(0.5, 0.04, 0.36, std("#D8DCE0", 0.2, 0.85), espX, 1.44, espZ);
+      box(0.44, 0.025, 0.14, std("#AAB0B6", 0.22, 0.88), espX, 1.125, espZ - 0.12);
+      [-0.11, 0.11].forEach(dx => {
+        const manico = new T.Mesh(new T.CylinderGeometry(0.012, 0.012, 0.14, 8), std("#1E1B19", 0.4));
+        manico.rotation.x = Math.PI / 2; manico.position.set(espX + dx, 1.23, espZ - 0.22); scene.add(manico);
+      });
+
+      const geoBottiglia = new T.LatheGeometry([
+        new T.Vector2(0, 0), new T.Vector2(0.036, 0), new T.Vector2(0.037, 0.17),
+        new T.Vector2(0.015, 0.22), new T.Vector2(0.013, 0.29), new T.Vector2(0, 0.29)
+      ], 12);
+      const colBott = ["#2E5E3A", "#6B3A1E", "#203B2E", "#8A6A2A"];
       for (let s = 0; s < 3; s++) {
-        const y = 1.6 + s * 0.42; box(1.8, 0.04, 0.24, legno, cassa.x, y, 5.5 - 0.14);
+        const sy = 1.56 + s * 0.42, sz = 5.5 - 0.2;
+        box(1.82, 0.04, 0.25, legno, cassa.x, sy, sz);
         for (let b = 0; b < 12; b++) {
-          const bo = new T.Mesh(new T.CylinderGeometry(0.035, 0.04, 0.26, 8), colore(["#2E5E3A", "#6B3A1E", "#203B2E", "#8A6A2A"][(b + s) % 4]));
-          bo.position.set(cassa.x - 0.8 + b * 0.145, y + 0.15, 5.5 - 0.14); scene.add(bo);
+          const bx = cassa.x - 0.78 + b * 0.142;
+          const bo = new T.Mesh(geoBottiglia, std(colBott[(b + s) % 4], 0.14, 0.1));
+          bo.position.set(bx, sy + 0.02, sz); scene.add(bo);
+          const et = new T.Mesh(new T.CylinderGeometry(0.038, 0.038, 0.065, 10, 1, true), std("#FBF8F1", 0.8));
+          et.position.set(bx, sy + 0.1, sz); scene.add(et);
         }
       }
-      // lampade colorate sopra il bancone
+
+      gruppoSospensioni = new T.Group();
+      scene.add(gruppoSospensioni);
+      const geoCupolino = new T.LatheGeometry([
+        new T.Vector2(0.02, 0.16), new T.Vector2(0.08, 0.14),
+        new T.Vector2(0.16, 0.05), new T.Vector2(0.18, 0)
+      ], 20);
       ["#4FB3A9", "#E89A3C", "#C2412F"].forEach((c, i) => {
-        const l = new T.Mesh(new T.SphereGeometry(0.14, 14, 10), new T.MeshBasicMaterial({ color: c })); l.position.set(cassa.x - 0.55 + i * 0.55, 2.35, cassa.z); scene.add(l);
-        box(0.01, H - 2.45, 0.01, colore("#222"), l.position.x, 2.45 + (H - 2.45) / 2, cassa.z);
-        const p = new T.PointLight(c, 0.35, 3.5); p.position.copy(l.position); scene.add(p);
+        const lx = cassa.x - 0.56 + i * 0.56;
+        const stelo = new T.Mesh(new T.CylinderGeometry(0.006, 0.006, H - 2.32, 6), std("#222", 0.5));
+        stelo.position.set(lx, 2.32 + (H - 2.32) / 2, cassa.z);
+        soffitto.push(stelo); scene.add(stelo);
+        const par = new T.Mesh(geoCupolino, std(c, 0.28, 0.25, { side: T.DoubleSide }));
+        par.position.set(lx, 2.24, cassa.z); scene.add(par);
+        const bulbo = new T.Mesh(new T.SphereGeometry(0.055, 12, 10), new T.MeshBasicMaterial({ color: "#FFF2D6" }));
+        bulbo.position.set(lx, 2.25, cassa.z); scene.add(bulbo);
+        const pl = new T.PointLight(c, 0.42, 3.6);
+        pl.position.set(lx, 2.18, cassa.z); scene.add(pl);
       });
-      etichetta("Cassa", W(645, 58, 255), 0.75);
+      etichetta("Cassa", W(645, 58, 256), 0.72);
 
-      // in fondo alla sala grande: bagni, porta della cucina, forno
-      muro(1110, 960, 1180, 960); muro(1260, 960, 1330, 960); muro(1110, 960, 1110, 1100); muro(1330, 960, 1330, 1100);
-      const wc = W(1220, 960); box(0.8, 0.25, 0.16, intonaco, wc.x, 2.2, wc.z);
-      const portaWc = box(0.06, 2.05, 0.78, colore("#7E5A3A"), wc.x - 0.38, 1.03, wc.z - 0.36); portaWc.rotation.y = 0.6;
-      etichetta("Bagni", W(1220, 950, 250), 0.8, "rgba(46,90,140,.9)");
-      const cu = W(1485, 1100); box(0.92, 2.1, 0.06, colore("#7A4E2D"), cu.x, 1.05, cu.z + 0.1);
-      const oblo = new T.Mesh(new T.CircleGeometry(0.15, 20), colore("#BFD3D9")); oblo.position.set(cu.x, 1.5, cu.z + 0.14); scene.add(oblo);
-      etichetta("Cucina", W(1485, 1090, 250), 0.8, "rgba(179,38,30,.92)");
+      const geoLampSala = new T.LatheGeometry([
+        new T.Vector2(0.02, 0.14), new T.Vector2(0.11, 0.11), new T.Vector2(0.24, 0)
+      ], 20);
+      [[350, 330], [350, 720], [1080, 260], [1620, 260], [1080, 660], [1620, 660]].forEach(pt => {
+        const lp = W(pt[0], pt[1]);
+        const gL = new T.Group(); gL.position.set(lp.x, H, lp.z);
+        const cavo = new T.Mesh(new T.CylinderGeometry(0.006, 0.006, 0.68, 6), std("#1E1B19", 0.5));
+        cavo.position.y = -0.34; gL.add(cavo);
+        const coppa = new T.Mesh(geoLampSala, std("#3E302A", 0.38, 0.55, { side: T.DoubleSide }));
+        coppa.position.y = -0.74; gL.add(coppa);
+        const bulbo = new T.Mesh(new T.SphereGeometry(0.065, 12, 10), new T.MeshBasicMaterial({ color: "#FFE8BA" }));
+        bulbo.position.y = -0.73; gL.add(bulbo);
+        soffitto.push(gL); gruppoSospensioni.add(gL);
+      });
+
+      muro(1110, 960, 1180, 960, 0.18); muro(1260, 960, 1330, 960, 0.18);
+      muro(1110, 960, 1110, 1100, 0.18); muro(1330, 960, 1330, 1100, 0.18);
+      const wc = W(1220, 960);
+      box(0.84, H - 2.16, 0.18, matIntonaco, wc.x, 2.16 + (H - 2.16) / 2, wc.z);
+      box(0.88, 0.07, 0.22, legnoScuro, wc.x, 2.14, wc.z);
+      [-0.41, 0.41].forEach(dx => box(0.06, 2.14, 0.22, legnoScuro, wc.x + dx, 1.07, wc.z));
+      const pWc = new T.Group(); pWc.position.set(wc.x - 0.38, 0, wc.z); pWc.rotation.y = -0.48;
+      const antaWc = new T.Mesh(new T.BoxGeometry(0.76, 2.1, 0.05), std("#7E5A3A", 0.48));
+      antaWc.position.set(0.38, 1.05, 0); antaWc.castShadow = true; pWc.add(antaWc);
+      const manWc = new T.Mesh(new T.BoxGeometry(0.11, 0.022, 0.06), std("#F2B53A", 0.3, 0.8));
+      manWc.position.set(0.66, 1.02, 0.045); pWc.add(manWc);
+      scene.add(pWc);
+      etichetta("Bagni", W(1220, 948, 250), 0.76, "rgba(46,90,140,.9)");
+
+      const cu = W(1485, 1100);
+      box(1.04, 0.08, 0.28, legnoScuro, cu.x, 2.16, cu.z + 0.04);
+      [-0.49, 0.49].forEach(dx => box(0.07, 2.16, 0.28, legnoScuro, cu.x + dx, 1.08, cu.z + 0.04));
+      box(0.92, 2.12, 0.06, std("#7A4E2D", 0.46), cu.x, 1.06, cu.z + 0.12);
+      box(0.88, 0.48, 0.07, std("#C8CED4", 0.26, 0.85), cu.x, 0.26, cu.z + 0.125);
+      const corniceOblo = new T.Mesh(new T.TorusGeometry(0.16, 0.022, 10, 24), std("#C8CED4", 0.25, 0.85));
+      corniceOblo.position.set(cu.x, 1.52, cu.z + 0.155); scene.add(corniceOblo);
+      const vetroOblo = new T.Mesh(new T.CircleGeometry(0.155, 24), std("#BFD3D9", 0.15, 0.1, { emissive: "#FFE0B2", emissiveIntensity: 0.45 }));
+      vetroOblo.position.set(cu.x, 1.52, cu.z + 0.156); scene.add(vetroOblo);
+      etichetta("Cucina", W(1485, 1085, 250), 0.76, "rgba(179,38,30,.92)");
+
       const fo = W(1770, 1025);
-      box(4.2, 1.0, 1.3, colore("#8C4A34"), fo.x, 0.5, fo.z); box(4.3, 0.06, 1.4, colore("#D8CDBB"), fo.x, 1.03, fo.z);
-      const cupola = new T.Mesh(new T.SphereGeometry(0.85, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2), colore("#A8452B")); cupola.position.set(fo.x + 1.2, 1.06, fo.z); scene.add(cupola);
-      const bocca = new T.Mesh(new T.CircleGeometry(0.3, 16, 0, Math.PI), new T.MeshBasicMaterial({ color: "#FF9A3D" })); bocca.position.set(fo.x + 1.2, 1.07, fo.z + 0.84); scene.add(bocca);
-      etichetta("Forno", W(1770, 1000, 250), 0.75);
+      ombraSuolo(fo.x, fo.z, 4.5, 1.7);
+      box(1.5, 1.0, 1.32, matMattoniForno, fo.x - 1.35, 0.5, fo.z);
+      box(1.5, 1.0, 1.32, matMattoniForno, fo.x + 1.35, 0.5, fo.z);
+      box(1.2, 0.28, 1.32, matMattoniForno, fo.x, 0.86, fo.z);
+      box(1.2, 0.74, 0.4, std("#1C130E", 0.95), fo.x, 0.37, fo.z + 0.42);
+      for (let lr = 0; lr < 4; lr++) for (let lc = 0; lc < 6 - (lr % 2); lc++) {
+        const ceppo = new T.Mesh(new T.CylinderGeometry(0.062, 0.068, 0.48, 9), lr % 2 ? legno : legnoScuro);
+        ceppo.rotation.x = Math.PI / 2;
+        ceppo.position.set(fo.x - 0.42 + lc * 0.165 + (lr % 2) * 0.08, 0.08 + lr * 0.125, fo.z + 0.45);
+        scene.add(ceppo);
+        const taglio = new T.Mesh(new T.CircleGeometry(0.058, 9), std("#D9BA8C", 0.85));
+        taglio.position.set(ceppo.position.x, ceppo.position.y, fo.z + 0.692);
+        scene.add(taglio);
+      }
+      box(4.36, 0.07, 1.44, matMarmo, fo.x, 1.035, fo.z);
+      box(2.2, 0.18, 0.05, matMarmo, fo.x - 1.05, 1.15, fo.z + 0.68);
+      [["#B3261E", -1.75], ["#FFFBEF", -1.45], ["#F2B53A", -1.15], ["#C4664A", -0.85]].forEach(ingr => {
+        box(0.24, 0.06, 0.32, std("#C8CED4", 0.25, 0.82), fo.x + ingr[1], 1.09, fo.z - 0.38);
+        box(0.2, 0.065, 0.28, std(ingr[0], 0.55), fo.x + ingr[1], 1.095, fo.z - 0.38);
+      });
+      const manicoPala = new T.Mesh(new T.CylinderGeometry(0.015, 0.015, 0.95, 8), legno);
+      manicoPala.rotation.z = Math.PI / 2; manicoPala.rotation.y = 0.25;
+      manicoPala.position.set(fo.x - 0.55, 1.09, fo.z + 0.25); scene.add(manicoPala);
+      const testaPala = new T.Mesh(new T.CylinderGeometry(0.17, 0.17, 0.012, 16), legno);
+      testaPala.position.set(fo.x - 0.08, 1.082, fo.z + 0.13); scene.add(testaPala);
 
-      // bandierine colorate appese, come nel locale di riferimento
-      const colori = ["#F2C230", "#2E8B4F", "#C8302A", "#F4F1EA", "#2B55A8"];
+      const gForno = new T.Group();
+      gForno.position.set(fo.x + 1.12, 1.07, fo.z - 0.04);
+      gForno.rotation.y = -0.2;
+      const cupola = new T.Mesh(new T.SphereGeometry(0.92, 28, 18, 0, Math.PI * 2, 0, Math.PI / 2), matCupola);
+      cupola.scale.set(1.06, 0.88, 1.02); cupola.castShadow = true; gForno.add(cupola);
+      const avan = new T.Mesh(new T.BoxGeometry(0.76, 0.52, 0.36), matMattoniForno);
+      avan.position.set(0, 0.26, 0.82); avan.castShadow = true; gForno.add(avan);
+      const cappa = new T.Mesh(new T.CylinderGeometry(0.16, 0.38, 0.34, 4), std("#2A2421", 0.45, 0.65));
+      cappa.rotation.y = Math.PI / 4; cappa.position.set(0, 0.68, 0.78); gForno.add(cappa);
+      const canna = new T.Mesh(new T.CylinderGeometry(0.13, 0.13, H - 1.85, 16), std("#3A3330", 0.35, 0.75));
+      canna.position.set(0, 0.85 + (H - 1.85) / 2, 0.78); soffitto.push(canna); gForno.add(canna);
+      const boccaScura = new T.Mesh(new T.CircleGeometry(0.28, 20, 0, Math.PI), new T.MeshBasicMaterial({ color: "#2B0B04" }));
+      boccaScura.position.set(0, 0.04, 1.005); gForno.add(boccaScura);
+      braceMesh = new T.Group();
+      braceMesh.position.set(0, 0.05, 0.74);
+      const lettoBrace = new T.Mesh(new T.SphereGeometry(0.25, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2), new T.MeshBasicMaterial({ color: "#FF6B1A" }));
+      lettoBrace.scale.set(1.1, 0.35, 0.8); braceMesh.add(lettoBrace);
+      for (let f = 0; f < 5; f++) {
+        const lingua = new T.Mesh(new T.ConeGeometry(0.055 - f * 0.005, 0.22 + (f % 2) * 0.08, 7), new T.MeshBasicMaterial({ color: f % 2 ? "#FF9A3D" : "#FFD166" }));
+        lingua.position.set(-0.12 + f * 0.06, 0.12, (f % 2) * 0.04);
+        braceMesh.add(lingua);
+      }
+      gForno.add(braceMesh);
+      const lFuoco = new T.PointLight("#FF8C2B", 2.4, 5.5, 1.8);
+      lFuoco.position.set(0, 0.24, 0.95); gForno.add(lFuoco);
+      luciFuoco.push(lFuoco);
+      scene.add(gForno);
+      etichetta("Forno", W(1770, 1000, 252), 0.74);
+
+      gruppoBandierine = new T.Group();
+      scene.add(gruppoBandierine);
+      const coloriBand = ["#F2C230", "#2E8B4F", "#C8302A", "#F4F1EA", "#2B55A8"];
+      const geoTriangolo = new T.BufferGeometry();
+      geoTriangolo.setAttribute("position", new T.BufferAttribute(new Float32Array([
+        -0.14, 0, 0,   0.14, 0, 0,   0, -0.34, 0
+      ]), 3));
+      geoTriangolo.computeVertexNormals();
+      const matBand = coloriBand.map(c => std(c, 0.65, 0.02, { side: T.DoubleSide }));
+
       [[60, 960, 700, 960], [800, 1040, 1950, 1040], [800, 380, 1950, 380]].forEach(f => {
-        const a = W(f[0], f[1], 285), b = W(f[2], f[3], 285), n = Math.round(a.distanceTo(b) / 0.42);
+        const a = W(f[0], f[1], 288), b = W(f[2], f[3], 288), n = Math.round(a.distanceTo(b) / 0.4);
+        const ptsCavo = [];
+        for (let i = 0; i <= 20; i++) {
+          const u = i / 20, p = a.clone().lerp(b, u);
+          p.y -= Math.sin(u * Math.PI) * 0.34; ptsCavo.push(p);
+        }
+        const cavo = new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3(ptsCavo), 24, 0.005, 5, false), std("#3A2C22", 0.7));
+        soffitto.push(cavo); gruppoBandierine.add(cavo);
+
+        const ang = -Math.atan2(b.z - a.z, b.x - a.x);
         for (let i = 0; i < n; i++) {
-          const u = (i + 0.5) / n, p = a.clone().lerp(b, u); p.y -= Math.sin(u * Math.PI) * 0.35;
-          const fl = new T.Mesh(new T.PlaneGeometry(0.3, 0.36), new T.MeshLambertMaterial({ color: colori[i % 5], side: T.DoubleSide }));
-          fl.position.copy(p); fl.position.y -= 0.18; fl.rotation.y = -Math.atan2(b.z - a.z, b.x - a.x); scene.add(fl);
+          const u = (i + 0.5) / n, p = a.clone().lerp(b, u);
+          p.y -= Math.sin(u * Math.PI) * 0.34;
+          const fl = new T.Mesh(geoTriangolo, matBand[i % 5]);
+          fl.position.copy(p); fl.rotation.y = ang;
+          soffitto.push(fl); gruppoBandierine.add(fl);
         }
       });
 
-      // tavoli, tovaglie e sedie (le sedie sono "istanze": tante uguali, leggere da disegnare)
-      const sedie = [];
-      tavoli().forEach(t => {
-        const c = W(t.x + t.w / 2, t.y + t.h / 2), w = t.w * M, d = t.h * M;
+      const matTovaglia = std("#EFE4CC", 0.84, 0.01, { side: T.DoubleSide });
+      const matCopri = std("#3E302A", 0.78, 0.02);
+      const sediePose = [], postiPose = [], centriTavoli = [];
+
+      function creaPizza3D(tipo, px, py, pz) {
+        const gP = new T.Group(); gP.position.set(px, py, pz);
+        const tag = new T.Mesh(new T.CylinderGeometry(0.175, 0.175, 0.014, 20), legno);
+        tag.position.y = 0.007; gP.add(tag);
+        const cornicione = new T.Mesh(new T.TorusGeometry(0.135, 0.022, 10, 24), std("#C98A45", 0.68));
+        cornicione.rotation.x = Math.PI / 2; cornicione.scale.z = 0.65; cornicione.position.y = 0.022; gP.add(cornicione);
+        const colBase = { carbonara: "#F2B53A", amatriciana: "#B3261E", gricia: "#FBF4E0", cacio: "#F6E8BF" }[tipo];
+        const disco = new T.Mesh(new T.CylinderGeometry(0.132, 0.132, 0.008, 20), std(colBase, 0.55));
+        disco.position.y = 0.019; gP.add(disco);
+        if (tipo !== "cacio") {
+          for (let k = 0; k < 7; k++) {
+            const a = k * 0.9, r = 0.035 + (k % 3) * 0.032;
+            const gu = new T.Mesh(new T.BoxGeometry(0.028, 0.006, 0.014), std("#C4664A", 0.45));
+            gu.position.set(Math.cos(a) * r, 0.026, Math.sin(a) * r); gu.rotation.y = a; gP.add(gu);
+          }
+        }
+        scene.add(gP);
+      }
+
+      const listaTavoli = tavoli();
+      const pizzeTavolo = { 5: "carbonara", 12: "amatriciana", 18: "gricia", 23: "carbonara", 28: "amatriciana", 33: "cacio", 36: "carbonara" };
+
+      listaTavoli.forEach(t => {
+        const c = W(t.x + t.w / 2, t.y + t.h / 2), w = t.w * SCALA, d = t.h * SCALA;
+        ombraSuolo(c.x, c.z, w + 0.65, d + 0.65);
+
         if (t.forma === "tondo") {
           const r = w / 2;
-          const tov = new T.Mesh(new T.CylinderGeometry(r + 0.06, r + 0.1, 0.28, 24), colore("#EFE4CC")); tov.position.set(c.x, 0.64, c.z); scene.add(tov);
-          const top = new T.Mesh(new T.CylinderGeometry(r * 0.78, r * 0.78, 0.012, 4), colore("#3E302A")); top.position.set(c.x, 0.785, c.z); top.rotation.y = Math.PI / 4; scene.add(top);
-          box(0.08, 0.5, 0.08, legnoScuro, c.x, 0.25, c.z);
-          for (let i = 0; i < t.posti; i++) { const a = i / t.posti * Math.PI * 2 + Math.PI / 4; sedie.push([c.x + Math.cos(a) * (r + 0.32), c.z + Math.sin(a) * (r + 0.32), -a - Math.PI / 2]); }
+          const ped = new T.Mesh(new T.CylinderGeometry(0.045, 0.055, 0.72, 12), legnoScuro);
+          ped.position.set(c.x, 0.36, c.z); ped.castShadow = true; scene.add(ped);
+          box(0.48, 0.035, 0.07, legnoScuro, c.x, 0.018, c.z, Math.PI / 4);
+          box(0.07, 0.035, 0.48, legnoScuro, c.x, 0.018, c.z, Math.PI / 4);
+
+          const topT = new T.Mesh(new T.CylinderGeometry(r + 0.02, r + 0.02, 0.02, 28), matTovaglia);
+          topT.position.set(c.x, 0.76, c.z); topT.receiveShadow = true; scene.add(topT);
+          const gonna = new T.CylinderGeometry(r + 0.018, r + 0.065, 0.24, 36, 3, true);
+          const gp = gonna.attributes.position;
+          for (let i = 0; i < gp.count; i++) {
+            const py = gp.getY(i), f = (0.12 - py) / 0.24;
+            const ang = Math.atan2(gp.getZ(i), gp.getX(i));
+            const onda = 1 + Math.sin(ang * 10) * 0.038 * f;
+            gp.setX(i, gp.getX(i) * onda); gp.setZ(i, gp.getZ(i) * onda);
+          }
+          gonna.computeVertexNormals();
+          const mGonna = new T.Mesh(gonna, matTovaglia);
+          mGonna.position.set(c.x, 0.64, c.z); mGonna.castShadow = true; scene.add(mGonna);
+
+          const cop = new T.Mesh(new T.BoxGeometry(r * 1.06, 0.008, r * 1.06), matCopri);
+          cop.position.set(c.x, 0.774, c.z); cop.rotation.y = Math.PI / 4; cop.receiveShadow = true; scene.add(cop);
+
+          for (let i = 0; i < t.posti; i++) {
+            const a = (i / t.posti) * Math.PI * 2 + Math.PI / 4;
+            const rotSedia = Math.PI / 2 - a;
+            sediePose.push([c.x + Math.cos(a) * (r + 0.28), c.z + Math.sin(a) * (r + 0.28), rotSedia]);
+            postiPose.push([c.x + Math.cos(a) * (r - 0.17), c.z + Math.sin(a) * (r - 0.17), rotSedia]);
+          }
         } else {
-          box(w + 0.1, 0.28, d + 0.1, colore("#EFE4CC"), c.x, 0.64, c.z);
-          const lato = Math.min(w, d) * 0.92; box(lato, 0.012, lato, colore("#3E302A"), c.x, 0.785, c.z, Math.PI / 4);
-          [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(s => box(0.05, 0.5, 0.05, legnoScuro, c.x + s[0] * (w / 2 - 0.08), 0.25, c.z + s[1] * (d / 2 - 0.08)));
+          const gx = w / 2 - 0.065, gz = d / 2 - 0.065;
+          [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(s => {
+            const gamba = new T.Mesh(new T.CylinderGeometry(0.026, 0.019, 0.74, 8), legnoScuro);
+            gamba.position.set(c.x + s[0] * gx, 0.37, c.z + s[1] * gz);
+            gamba.castShadow = true; scene.add(gamba);
+          });
+          box(w + 0.03, 0.025, d + 0.03, matTovaglia, c.x, 0.758, c.z);
+          const cad = 0.21;
+          box(w + 0.035, cad, 0.012, matTovaglia, c.x, 0.758 - cad / 2, c.z + d / 2 + 0.014);
+          box(w + 0.035, cad, 0.012, matTovaglia, c.x, 0.758 - cad / 2, c.z - d / 2 - 0.014);
+          box(0.012, cad, d + 0.035, matTovaglia, c.x + w / 2 + 0.014, 0.758 - cad / 2, c.z);
+          box(0.012, cad, d + 0.035, matTovaglia, c.x - w / 2 - 0.014, 0.758 - cad / 2, c.z);
+
+          const latoC = Math.min(w, d) * 0.72;
+          if (w > 1.65) {
+            [-w * 0.24, w * 0.24].forEach(dx => box(latoC, 0.008, latoC, matCopri, c.x + dx, 0.774, c.z, Math.PI / 4));
+          } else {
+            box(latoC, 0.008, latoC, matCopri, c.x, 0.774, c.z, Math.PI / 4);
+          }
+
           const perLato = Math.ceil(t.posti / 2);
           for (let i = 0; i < t.posti; i++) {
             const sopra = i < perLato, k = sopra ? i : i - perLato, n = sopra ? perLato : t.posti - perLato;
-            const px = c.x - w / 2 + w * (k + 0.5) / n, pz = c.z + (sopra ? -(d / 2 + 0.3) : d / 2 + 0.3);
-            sedie.push([px, pz, sopra ? Math.PI : 0]);
-            box(0.2, 0.004, 0.14, colore("#FBF8F1"), px, 0.795, c.z + (sopra ? -(d / 2 - 0.12) : d / 2 - 0.12)); // tovagliolo
+            const px = c.x - w / 2 + w * (k + 0.5) / n;
+            const rot = sopra ? Math.PI : 0;
+            sediePose.push([px, c.z + (sopra ? -(d / 2 + 0.27) : d / 2 + 0.27), rot]);
+            postiPose.push([px, c.z + (sopra ? -(d / 2 - 0.17) : d / 2 - 0.17), rot]);
           }
         }
-        const n = etichetta(String(t.id), new T.Vector3(c.x, 1.4, c.z), 0.95); n.material.opacity = 0; numeri.push(n);
-      });
-      const nero = colore("#1E1B19"), seduta = colore("#C9A66B");
-      const im = (geo, m, n) => { const o = new T.InstancedMesh(geo, m, n); scene.add(o); return o; };
-      const sSed = im(new T.BoxGeometry(0.42, 0.05, 0.42), seduta, sedie.length), sSch = im(new T.BoxGeometry(0.42, 0.42, 0.04), nero, sedie.length), sGam = im(new T.BoxGeometry(0.035, 0.45, 0.035), nero, sedie.length * 4);
-      const m4 = new T.Matrix4(), q = new T.Quaternion(), e = new T.Euler(), uno = new T.Vector3(1, 1, 1);
-      sedie.forEach((s, i) => {
-        e.set(0, s[2], 0); q.setFromEuler(e);
-        const dentro = (dx, dy, dz) => new T.Vector3(dx, dy, dz).applyQuaternion(q).add(new T.Vector3(s[0], 0, s[1]));
-        sSed.setMatrixAt(i, m4.compose(dentro(0, 0.46, 0), q, uno));
-        sSch.setMatrixAt(i, m4.compose(dentro(0, 0.7, 0.2), q, uno));
-        [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach((g, j) => sGam.setMatrixAt(i * 4 + j, m4.compose(dentro(g[0] * 0.18, 0.225, g[1] * 0.18), q, uno)));
-      });
-      sSed.instanceMatrix.needsUpdate = sSch.instanceMatrix.needsUpdate = sGam.instanceMatrix.needsUpdate = true;
 
-      // qualche cliente seduto: corpo e testa, colori tenui
-      const vestiti = ["#5F7A8C", "#9C5B4C", "#6D8A5E", "#B08A4F", "#7A6A8C", "#4E5D6C", "#A35F7A"];
-      const tutti = sedie;
-      [2, 3, 9, 14, 30, 31, 44, 45, 46, 47, 60, 61, 62, 63, 64, 90, 91, 92, 93, 94, 95, 120, 121, 133, 134, 135].forEach((i, k) => {
-        const s = tutti[i]; if (!s) return;
-        const g = new T.Group(); g.position.set(s[0], 0, s[1]); g.rotation.y = s[2];
-        const corpo = new T.Mesh(new T.CylinderGeometry(0.15, 0.19, 0.55, 8), colore(vestiti[k % vestiti.length])); corpo.position.set(0, 0.78, 0.04); g.add(corpo);
-        const testa = new T.Mesh(new T.SphereGeometry(0.11, 10, 8), colore(["#E8C2A0", "#C9946C", "#8D5B3E"][k % 3])); testa.position.set(0, 1.17, 0.02); g.add(testa);
-        scene.add(g);
-      });
-      // il cameriere che cammina nel corridoio della sala grande
-      cameriere = new T.Group();
-      const cc = new T.Mesh(new T.CylinderGeometry(0.17, 0.2, 1.1, 8), colore("#222")); cc.position.y = 0.95; cameriere.add(cc);
-      const gr = new T.Mesh(new T.BoxGeometry(0.34, 0.6, 0.02), colore("#F4F1EA")); gr.position.set(0, 0.85, 0.19); cameriere.add(gr);
-      const ct = new T.Mesh(new T.SphereGeometry(0.12, 10, 8), colore("#D9AD86")); ct.position.y = 1.62; cameriere.add(ct);
-      const vassoio = new T.Mesh(new T.CylinderGeometry(0.2, 0.2, 0.02, 16), colore("#BFBFBF")); vassoio.position.set(0.28, 1.25, 0.1); cameriere.add(vassoio);
-      scene.add(cameriere);
+        const haPizza = pizzeTavolo[t.id];
+        centriTavoli.push([c.x + (haPizza ? -0.14 : 0), c.z]);
+        if (haPizza) creaPizza3D(haPizza, c.x + 0.12, 0.778, c.z);
 
-      etichetta("Sala piccola", W(380, 1000, 250), 0.9);
-      etichetta("Sala grande", W(1400, 160, 260), 0.9);
+        const num = etichetta(String(t.id), new T.Vector3(c.x, 1.38, c.z), 0.92);
+        num.material.opacity = 0;
+        numeri.push(num);
+      });
+
+      creaPizza3D("amatriciana", fo.x - 0.55, 1.07, fo.z - 0.05);
+      creaPizza3D("carbonara", fo.x - 0.98, 1.07, fo.z + 0.12);
+
+      const pBox = (w, h, d, x, y, z, rx, rz) => {
+        const g = new T.BoxGeometry(w, h, d);
+        if (rx) g.rotateX(rx); if (rz) g.rotateZ(rz);
+        g.translate(x, y, z); return g;
+      };
+      const geoTelaioSedia = unisciGeometrie([
+        pBox(0.032, 0.45, 0.032, -0.175, 0.225, -0.175, 0.04, 0),
+        pBox(0.032, 0.45, 0.032,  0.175, 0.225, -0.175, 0.04, 0),
+        pBox(0.032, 0.88, 0.032, -0.175, 0.44,   0.185, -0.05, 0),
+        pBox(0.032, 0.88, 0.032,  0.175, 0.44,   0.185, -0.05, 0),
+        pBox(0.35, 0.035, 0.026, 0, 0.41, -0.175),
+        pBox(0.35, 0.035, 0.026, 0, 0.41,  0.175),
+        pBox(0.026, 0.035, 0.35, -0.175, 0.41, 0),
+        pBox(0.026, 0.035, 0.35,  0.175, 0.41, 0),
+        pBox(0.32, 0.02, 0.02, 0, 0.16, 0),
+        pBox(0.36, 0.075, 0.024, 0, 0.82, 0.205, -0.05, 0),
+        pBox(0.34, 0.055, 0.022, 0, 0.67, 0.197, -0.05, 0)
+      ]);
+      const geoSeduta = unisciGeometrie([
+        pBox(0.39, 0.038, 0.39, 0, 0.45, 0),
+        pBox(0.35, 0.016, 0.35, 0, 0.472, 0)
+      ]);
+
+      const imTelaio = new T.InstancedMesh(geoTelaioSedia, std("#1E1B19", 0.42, 0.25), sediePose.length);
+      const imSeduta = new T.InstancedMesh(geoSeduta, std("#C9A66B", 0.68, 0.02), sediePose.length);
+      imTelaio.castShadow = true; imTelaio.receiveShadow = true;
+      imSeduta.castShadow = true; imSeduta.receiveShadow = true;
+
+      const m4 = new T.Matrix4(), quat = new T.Quaternion(), eul = new T.Euler(), uno = new T.Vector3(1, 1, 1);
+      sediePose.forEach((s, i) => {
+        eul.set(0, s[2], 0); quat.setFromEuler(eul);
+        m4.compose(new T.Vector3(s[0], 0, s[1]), quat, uno);
+        imTelaio.setMatrixAt(i, m4);
+        imSeduta.setMatrixAt(i, m4);
+      });
+      imTelaio.instanceMatrix.needsUpdate = imSeduta.instanceMatrix.needsUpdate = true;
+      scene.add(imTelaio); scene.add(imSeduta);
+
+      const geoPiatto = new T.LatheGeometry([
+        new T.Vector2(0, 0.002), new T.Vector2(0.082, 0.002),
+        new T.Vector2(0.095, 0.012), new T.Vector2(0.128, 0.018), new T.Vector2(0.124, 0.021),
+        new T.Vector2(0.088, 0.008), new T.Vector2(0, 0.007)
+      ], 20);
+      const geoCalice = new T.LatheGeometry([
+        new T.Vector2(0, 0.001), new T.Vector2(0.032, 0.002), new T.Vector2(0.005, 0.008),
+        new T.Vector2(0.004, 0.072), new T.Vector2(0.036, 0.098), new T.Vector2(0.038, 0.138),
+        new T.Vector2(0.033, 0.162)
+      ], 16);
+      const geoPosate = unisciGeometrie([
+        pBox(0.01, 0.003, 0.16, -0.155, 0.003, 0),
+        pBox(0.011, 0.003, 0.17, 0.155, 0.003, 0)
+      ]);
+      const geoTovagliolo = pBox(0.065, 0.028, 0.13, -0.155, 0.015, 0.01, 0, 0.15);
+
+      const imPiatti = new T.InstancedMesh(geoPiatto, std("#FBF8F1", 0.18, 0.04, { side: T.DoubleSide }), postiPose.length);
+      const imCalici = new T.InstancedMesh(geoCalice, new T.MeshPhysicalMaterial({
+        color: "#FFFFFF", roughness: 0.06, metalness: 0.05, transparent: true, opacity: 0.42, side: T.DoubleSide
+      }), postiPose.length);
+      const imPosate = new T.InstancedMesh(geoPosate, std("#D5DADF", 0.2, 0.9), postiPose.length);
+      const imTov = new T.InstancedMesh(geoTovagliolo, std("#FBF8F1", 0.85), postiPose.length);
+
+      postiPose.forEach((p, i) => {
+        eul.set(0, p[2], 0); quat.setFromEuler(eul);
+        const base = new T.Vector3(p[0], 0.778, p[1]);
+        m4.compose(base, quat, uno);
+        imPiatti.setMatrixAt(i, m4);
+        imPosate.setMatrixAt(i, m4);
+        imTov.setMatrixAt(i, m4);
+        const offCalice = new T.Vector3(0.11, 0, -0.105).applyQuaternion(quat).add(base);
+        m4.compose(offCalice, quat, uno);
+        imCalici.setMatrixAt(i, m4);
+      });
+      imPiatti.instanceMatrix.needsUpdate = imCalici.instanceMatrix.needsUpdate = imPosate.instanceMatrix.needsUpdate = imTov.instanceMatrix.needsUpdate = true;
+      scene.add(imPiatti); scene.add(imCalici); scene.add(imPosate); scene.add(imTov);
+
+      const geoBaseLume = new T.CylinderGeometry(0.032, 0.038, 0.018, 14);
+      const geoVetroLume = new T.CylinderGeometry(0.028, 0.024, 0.075, 14);
+      const imBaseLume = new T.InstancedMesh(geoBaseLume, std("#C98A45", 0.3, 0.75), centriTavoli.length);
+      const imVetroLume = new T.InstancedMesh(geoVetroLume, std("#FFE4A3", 0.25, 0, { emissive: "#F2B53A", emissiveIntensity: 0.85 }), centriTavoli.length);
+      const geoOliera = new T.LatheGeometry([
+        new T.Vector2(0, 0), new T.Vector2(0.024, 0), new T.Vector2(0.026, 0.085),
+        new T.Vector2(0.01, 0.125), new T.Vector2(0.008, 0.155)
+      ], 12);
+      const imOliera = new T.InstancedMesh(geoOliera, std("#2E5E3A", 0.16, 0.1, { side: T.DoubleSide }), centriTavoli.length);
+
+      centriTavoli.forEach((ct, i) => {
+        quat.identity();
+        m4.compose(new T.Vector3(ct[0] - 0.035, 0.787, ct[1]), quat, uno); imBaseLume.setMatrixAt(i, m4);
+        m4.compose(new T.Vector3(ct[0] - 0.035, 0.832, ct[1]), quat, uno); imVetroLume.setMatrixAt(i, m4);
+        m4.compose(new T.Vector3(ct[0] + 0.045, 0.778, ct[1] + 0.02), quat, uno); imOliera.setMatrixAt(i, m4);
+      });
+      imBaseLume.instanceMatrix.needsUpdate = imVetroLume.instanceMatrix.needsUpdate = imOliera.instanceMatrix.needsUpdate = true;
+      scene.add(imBaseLume); scene.add(imVetroLume); scene.add(imOliera);
+
+      etichetta("Sala piccola", W(380, 1000, 252), 0.88);
+      etichetta("Sala grande", W(1400, 155, 260), 0.88);
+
+      const PUNTI_CAM = [
+        [375, -245, 162],
+        [375,   85, 160],
+        [450,  265, 158],
+        [450,  445, 158],
+        [660,  535, 156],
+        [855,  538, 158],
+        [1282, 555, 152],
+        [1282, 745, 156],
+        [1495, 915, 152],
+        [1915, 535, 176],
+        [1000, -390, 1175]
+      ];
+      const PUNTI_LOOK = [
+        [375,  280, 142],
+        [460,  460, 132],
+        [645,   58, 140],
+        [185,  860,  96],
+        [1320, 535, 132],
+        [1520, 440, 105],
+        [1540, 410,  95],
+        [1220, 975, 136],
+        [1810, 1025, 122],
+        [960,  460,  92],
+        [1000, 560,   0]
+      ];
+      curvaPos = new T.CatmullRomCurve3(PUNTI_CAM.map(p => W(p[0], p[1], p[2])), false, "centripetal", 0.45);
+      curvaLook = new T.CatmullRomCurve3(PUNTI_LOOK.map(p => W(p[0], p[1], p[2])), false, "centripetal", 0.45);
     }
 
-    // ---- La passeggiata: punti in centimetri della pianta, altezza degli occhi, cosa guardare e la frase ----
-    const TAPPE = [
-      [0, [430, -260, 165], [430, 300, 140], "Benvenuti da Ale Triciana"],
-      [4, [430, 60, 165], [450, 500, 130], ""],
-      [8, [450, 280, 160], [640, 40, 150], "La cassa, appena entrati"],
-      [12, [450, 430, 160], [140, 900, 100], "La sala piccola: 15 tavoli"],
-      [16, [690, 455, 160], [780, 540, 150], ""],
-      [20, [830, 548, 160], [1500, 480, 110], "La sala grande: 25 tavoli"],
-      [24, [1282, 560, 160], [1260, 900, 120], ""],
-      [28, [1282, 740, 160], [1220, 965, 140], "I bagni"],
-      [32, [1452, 905, 160], [1640, 1070, 140], "La cucina e il forno"],
-      [36, [1955, 545, 175], [1100, 420, 80], "Tavoli da 2, 4, 6 e 8 persone"],
-      [41, [1000, -420, 1180], [1000, 560, 0], "Scegli il tuo tavolo e prenota"]
+    function etichetta(testo, pos, scala, sfondo) {
+      const c = document.createElement("canvas"), g = c.getContext("2d"); c.width = 512; c.height = 128;
+      g.font = "600 52px 'Work Sans', system-ui, sans-serif";
+      const lw = Math.min(490, g.measureText(testo).width + 72);
+      g.fillStyle = sfondo || "rgba(42,36,33,.88)";
+      const x0 = (512 - lw) / 2;
+      g.beginPath();
+      g.moveTo(x0 + 42, 18); g.arcTo(x0 + lw, 18, x0 + lw, 110, 42);
+      g.arcTo(x0 + lw, 110, x0, 110, 42); g.arcTo(x0, 110, x0, 18, 42);
+      g.arcTo(x0, 18, x0 + lw, 18, 42); g.fill();
+      g.strokeStyle = "rgba(255,247,236,.28)"; g.lineWidth = 3; g.stroke();
+      g.fillStyle = "#FFF7EC"; g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillText(testo, 256, 65);
+      const tx = new T.CanvasTexture(c);
+      if ("encoding" in tx) tx.encoding = T.sRGBEncoding;
+      const sp = new T.Sprite(new T.SpriteMaterial({ map: tx, transparent: true, depthTest: false }));
+      sp.position.copy(pos);
+      const k = scala || 1; sp.scale.set(2.05 * k, 0.51 * k, 1); sp.renderOrder = 10;
+      scene.add(sp); return sp;
+    }
+
+    const FRASI = [
+      [0,  6.2, "Benvenuti da Ale Triciana"],
+      [7,  11,  "La cassa e il bancone, appena entrati"],
+      [11.6, 16, "La sala piccola: 15 tavoli raccolti"],
+      [19, 24.5, "La sala grande: 25 tavoli apparecchiati"],
+      [26.8, 30.2, "I bagni"],
+      [30.8, 35.5, "La cucina e il forno a legna"],
+      [36, 40.2, "Tavoli da 2, 4, 6 e 8 persone"],
+      [41.2, 46.5, "Scegli il tuo tavolo e prenota"]
     ];
-    const DURATA = 44;
-    const cr = (a, b, c, d, u) => { const u2 = u * u, u3 = u2 * u; return 0.5 * ((2 * b) + (-a + c) * u + (2 * a - 5 * b + 4 * c - d) * u2 + (-a + 3 * b - 3 * c + d) * u3); };
-    function puntoA(t, quale) {
-      const n = TAPPE.length; let i = 0;
-      while (i < n - 2 && t > TAPPE[i + 1][0]) i++;
-      const t0 = TAPPE[i][0], t1 = TAPPE[i + 1][0], u0 = Math.min(1, Math.max(0, (t - t0) / (t1 - t0))), u = u0 * u0 * (3 - 2 * u0);
-      const P = k => TAPPE[Math.max(0, Math.min(n - 1, k))][quale];
-      const v = [0, 1, 2].map(j => cr(P(i - 1)[j], P(i)[j], P(i + 1)[j], P(i + 2)[j], u));
-      return W(v[0], v[1], v[2]);
+    function frasePer(t) {
+      for (let i = 0; i < FRASI.length; i++) if (t >= FRASI[i][0] && t <= FRASI[i][1]) return FRASI[i][2];
+      return "";
     }
-    function frase(t) { let f = ""; TAPPE.forEach(k => { if (t >= k[0] - 1.8 && k[3]) f = k[3]; }); return f; }
+    const formattaSec = s => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
+
+    function avviaTimelineMotion(daSecondo) {
+      if (ctrlTimeline && ctrlTimeline.stop) ctrlTimeline.stop();
+      stato.t = Math.max(0, Math.min(DURATA, daSecondo));
+      const restanti = DURATA - stato.t;
+      if (restanti <= 0.01 || inPausa || !MLib) return;
+      ctrlTimeline = MLib.animate(stato, { t: DURATA }, {
+        duration: restanti,
+        ease: "linear"
+      });
+    }
+
+    function avviaCicli3DMotion() {
+      fermaCicli3DMotion();
+      if (!MLib || ridotto) return;
+      const { animate } = MLib;
+      animLoop.push(animate(fuoco, {
+        luce: [2.2, 3.3, 2.5, 3.6, 2.1, 2.9, 2.2],
+        brace: [0.95, 1.08, 0.97, 1.1, 0.96, 1.04, 0.95]
+      }, { duration: 1.7, repeat: Infinity, ease: "easeInOut" }));
+
+      if (gruppoBandierine) {
+        animLoop.push(animate(gruppoBandierine.rotation, {
+          z: [-0.012, 0.012, -0.012]
+        }, { duration: 5.4, repeat: Infinity, ease: "easeInOut" }));
+      }
+      if (gruppoSospensioni) {
+        animLoop.push(animate(gruppoSospensioni.rotation, {
+          x: [-0.005, 0.005, -0.005]
+        }, { duration: 6.8, repeat: Infinity, ease: "easeInOut" }));
+      }
+    }
+
+    function fermaCicli3DMotion() {
+      animLoop.forEach(a => { if (a && a.stop) a.stop(); });
+      animLoop = [];
+    }
+
+    function aggiornaDidascalia(nuova) {
+      if (nuova === ultimaFrase) return;
+      ultimaFrase = nuova;
+      if (!nuova) {
+        didascalia.classList.add("vuota");
+        return;
+      }
+      didascalia.textContent = nuova;
+      didascalia.classList.remove("vuota");
+      if (MLib && !ridotto) {
+        MLib.animate(didascalia, {
+          opacity: [0, 1],
+          transform: ["translate(-50%, 12px)", "translate(-50%, 0px)"]
+        }, { duration: 0.42, ease: "easeOut" });
+      }
+    }
+
+    function mostraNumeriTavoli(visibili) {
+      if (visibili === numeriVisibili) return;
+      numeriVisibili = visibili;
+      numeri.forEach((sp, i) => {
+        if (MLib && !ridotto) {
+          MLib.animate(sp.material, { opacity: visibili ? 1 : 0 }, {
+            duration: 0.4,
+            delay: visibili ? i * 0.018 : 0,
+            ease: "easeOut"
+          });
+        } else {
+          sp.material.opacity = visibili ? 1 : 0;
+        }
+      });
+    }
 
     function disegna(ora) {
+      if (!aperto) return;
       raf = requestAnimationFrame(disegna);
-      const dt = Math.min(0.05, (ora - (ultimo || ora)) / 1000); ultimo = ora;
-      if (!inPausa) orologio = Math.min(DURATA, orologio + dt);
-      const t = orologio;
-      camera.position.copy(puntoA(t, 1)); camera.lookAt(puntoA(t, 2));
-      const dallAlto = camera.position.y > H + 0.3; soffitto.forEach(m => { m.visible = !dallAlto; }); // dall'alto si toglie il soffitto, come in un plastico
-      // cameriere avanti e indietro nel corridoio
-      const c = (ora / 1000) * 0.18 % 2, u = c < 1 ? c : 2 - c, p = W(900 + u * 1000, 378);
-      cameriere.position.set(p.x, 0, p.z); cameriere.rotation.y = c < 1 ? Math.PI / 2 : -Math.PI / 2;
-      // numeri dei tavoli: compaiono nella vista dall'alto, come nella pianta del gestionale
-      const alfa = Math.max(0, Math.min(1, (t - 38) / 3)); numeri.forEach(n => { n.material.opacity = alfa; });
-      const f = frase(t); if (didascalia.textContent !== f) { didascalia.textContent = f; didascalia.classList.toggle("vuota", !f); }
-      barra.style.width = (t / DURATA * 100).toFixed(1) + "%";
-      const finito = t >= DURATA; fine.hidden = !finito;
-      if (finito && !inPausa) { inPausa = true; aggiornaPlay(); }
+
+      const t = Math.min(DURATA, stato.t);
+      const u = Math.min(1, Math.max(0, t / DURATA));
+
+      const posCam = curvaPos.getPointAt(u);
+      const posLook = curvaLook.getPointAt(u);
+      const pesoMano = ridotto ? 0 : Math.max(0, 1 - Math.max(0, (t - 37) / 4));
+      posCam.y += Math.sin(ora * 0.0019) * 0.014 * pesoMano;
+      posCam.x += Math.cos(ora * 0.0013) * 0.01 * pesoMano;
+
+      camera.position.copy(posCam);
+      camera.lookAt(posLook);
+
+      const dallAlto = camera.position.y > H - 0.08;
+      soffitto.forEach(m => { m.visible = !dallAlto; });
+      const quota = Math.max(0, Math.min(1, (camera.position.y - 3.0) / 8.5));
+      scene.fog.near = 13 + quota * 24;
+      scene.fog.far = 30 + quota * 35;
+
+      luciFuoco.forEach(l => { l.intensity = fuoco.luce; });
+      if (braceMesh) braceMesh.scale.set(1, fuoco.brace, 1);
+
+      mostraNumeriTavoli(t >= 39.2);
+
+      aggiornaDidascalia(frasePer(t));
+      barra.style.width = (u * 100).toFixed(2) + "%";
+      tempoEl.textContent = formattaSec(t) + " / " + formattaSec(DURATA);
+
+      const finito = t >= DURATA - 0.02;
+      if (finito && fine.hidden) {
+        fine.hidden = false;
+        inPausa = true;
+        aggiornaPlay();
+        if (MLib && !ridotto) {
+          MLib.animate(fine, {
+            opacity: [0, 1],
+            transform: ["translate(-50%, 16px) scale(0.94)", "translate(-50%, 0px) scale(1)"]
+          }, { duration: 0.45, ease: "easeOut" });
+        }
+      } else if (!finito && !fine.hidden) {
+        fine.hidden = true;
+      }
+
       renderer.render(scene, camera);
     }
+
     function misura() {
       if (!renderer) return;
-      const r = tela.getBoundingClientRect(); renderer.setSize(r.width, r.height, false);
-      camera.aspect = r.width / Math.max(1, r.height); camera.fov = r.width < r.height ? 75 : 60; camera.updateProjectionMatrix();
+      const r = tela.getBoundingClientRect();
+      renderer.setSize(r.width, r.height, false);
+      camera.aspect = r.width / Math.max(1, r.height);
+      camera.fov = r.width < r.height ? 72 : 56;
+      camera.updateProjectionMatrix();
     }
-    function aggiornaPlay() { pPlay.textContent = inPausa ? "▶ Riprendi" : "❚❚ Pausa"; pPlay.setAttribute("aria-pressed", String(!inPausa)); }
+
+    function aggiornaPlay() {
+      pPlay.textContent = inPausa ? "▶ Riprendi" : "❚❚ Pausa";
+      pPlay.setAttribute("aria-pressed", String(!inPausa));
+    }
+
+    function vaiAlSecondo(sec, mantieniStato) {
+      const target = Math.max(0, Math.min(DURATA, sec));
+      if (!mantieniStato && target < DURATA) inPausa = false;
+      fine.hidden = target < DURATA - 0.02;
+      stato.t = target;
+      avviaTimelineMotion(target);
+      aggiornaPlay();
+    }
+
+    function caricaScript(src, check) {
+      if (check()) return Promise.resolve(check());
+      return new Promise((ok, no) => {
+        const s = document.createElement("script");
+        s.src = src;
+        s.onload = () => ok(check());
+        s.onerror = () => no(new Error("Libreria non caricata: " + src));
+        document.head.appendChild(s);
+      });
+    }
+
     function caricaThree() {
-      if (window.THREE) return Promise.resolve(window.THREE);
-      return new Promise((ok, no) => { const s = document.createElement("script"); s.src = THREE_URL; s.onload = () => ok(window.THREE); s.onerror = () => no(new Error("three.js non caricato")); document.head.appendChild(s); });
+      return caricaScript(THREE_URL, () => window.THREE);
     }
-    async function apri() {
-      aperto = true; tour.hidden = false; document.body.style.overflow = "hidden"; carica.hidden = false; fine.hidden = true;
+
+    async function caricaMotion() {
+      if (window.Motion && window.Motion.animate) return window.Motion;
       try {
-        T = await caricaThree();
+        const mod = await import(MOTION_ESM);
+        if (mod && mod.animate) return mod;
+      } catch (e) {}
+      return caricaScript(MOTION_UMD, () => window.Motion);
+    }
+
+    async function apri() {
+      aperto = true; tour.hidden = false; document.body.style.overflow = "hidden";
+      carica.hidden = false; fine.hidden = true;
+      try {
+        const [threeMod, motionMod] = await Promise.all([caricaThree(), caricaMotion()]);
+        T = threeMod; MLib = motionMod;
+
         if (!renderer) {
-          renderer = new T.WebGLRenderer({ antialias: true });
+          renderer = new T.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
           renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
+          if ("outputEncoding" in renderer) renderer.outputEncoding = T.sRGBEncoding;
+          renderer.toneMapping = T.ACESFilmicToneMapping;
+          renderer.toneMappingExposure = 1.08;
+          renderer.shadowMap.enabled = true;
+          renderer.shadowMap.type = T.PCFSoftShadowMap;
           tela.appendChild(renderer.domElement);
-          camera = new T.PerspectiveCamera(60, 1, 0.05, 80);
+          camera = new T.PerspectiveCamera(56, 1, 0.06, 95);
           costruisci();
           addEventListener("resize", misura);
         }
+
         carica.hidden = true; misura();
-        orologio = ridotto ? DURATA : 0; inPausa = false; ultimo = 0; aggiornaPlay();
+        ultimaFrase = "__init__"; numeriVisibili = false;
+        numeri.forEach(n => { n.material.opacity = 0; });
+
+        inPausa = ridotto;
+        stato.t = ridotto ? DURATA : 0;
+        aggiornaPlay();
         if (!aperto) return;
-        cancelAnimationFrame(raf); raf = requestAnimationFrame(disegna);
+
+        if (MLib && !ridotto) {
+          MLib.animate(
+            barraTop.querySelectorAll("button, .tour-tempo"),
+            { opacity: [0, 1], transform: ["translateY(-10px)", "translateY(0px)"] },
+            { delay: MLib.stagger ? MLib.stagger(0.06) : 0, duration: 0.38, ease: "easeOut" }
+          );
+        }
+
+        avviaCicli3DMotion();
+        avviaTimelineMotion(stato.t);
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(disegna);
         pPlay.focus();
       } catch (e) {
+        console.warn("Errore apertura tour 3D:", e);
         carica.textContent = "Il tour non si apre su questo dispositivo. Puoi comunque prenotare.";
       }
     }
+
     function chiudi() {
-      aperto = false; tour.hidden = true; document.body.style.overflow = ""; cancelAnimationFrame(raf);
+      aperto = false; tour.hidden = true; document.body.style.overflow = "";
+      if (ctrlTimeline && ctrlTimeline.stop) ctrlTimeline.stop();
+      fermaCicli3DMotion();
+      cancelAnimationFrame(raf);
     }
+
     document.querySelectorAll("[data-tour]").forEach(b => b.addEventListener("click", apri));
     document.getElementById("tour-chiudi").addEventListener("click", chiudi);
-    pPlay.addEventListener("click", () => { if (orologio >= DURATA) orologio = 0; inPausa = !inPausa; aggiornaPlay(); });
-    pRic.addEventListener("click", () => { orologio = 0; inPausa = false; fine.hidden = true; aggiornaPlay(); });
-    document.getElementById("tour-rivedi").addEventListener("click", () => { orologio = 0; inPausa = false; fine.hidden = true; aggiornaPlay(); });
+
+    pPlay.addEventListener("click", () => {
+      if (stato.t >= DURATA - 0.05) { vaiAlSecondo(0, false); return; }
+      inPausa = !inPausa;
+      if (inPausa) { if (ctrlTimeline && ctrlTimeline.stop) ctrlTimeline.stop(); }
+      else avviaTimelineMotion(stato.t);
+      aggiornaPlay();
+    });
+
+    pRic.addEventListener("click", () => vaiAlSecondo(0, false));
+    document.getElementById("tour-rivedi").addEventListener("click", () => vaiAlSecondo(0, false));
     document.getElementById("tour-prenota").addEventListener("click", chiudi);
-    document.addEventListener("keydown", e => { if (e.key === "Escape" && aperto) chiudi(); });
+
+    linea.addEventListener("click", e => {
+      const r = linea.getBoundingClientRect();
+      const quota = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+      vaiAlSecondo(quota * DURATA, inPausa);
+    });
+
+    document.addEventListener("keydown", e => {
+      if (!aperto) return;
+      if (e.key === "Escape") chiudi();
+      else if (e.key === " " && document.activeElement !== pPlay) { e.preventDefault(); pPlay.click(); }
+      else if (e.key === "ArrowRight") vaiAlSecondo(stato.t + 4, inPausa);
+      else if (e.key === "ArrowLeft") vaiAlSecondo(stato.t - 4, inPausa);
+    });
   })();
 </script>
 </body>
